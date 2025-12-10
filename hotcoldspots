@@ -1,0 +1,123 @@
+agora faça uma metodologia, com os paragrafos para esse codigo:
+# ==============================================================================
+# SCRIPT FINAL E ROBUSTO PARA ANÁLISE DE HOT E COLD MOMENTS
+# Inclui etapa de regularização e supressão de avisos (warnings)
+# ==============================================================================
+
+# --- ETAPA 1: IMPORTAÇÕES E CONFIGURAÇÕES ---
+import pandas as pd
+import numpy as np
+from statsmodels.tsa.seasonal import seasonal_decompose
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+
+# Ignora e oculta os avisos do tipo 'FutureWarning' para uma saída mais limpa
+warnings.simplefilter(action='ignore', category=FutureWarning)
+
+
+# Configurações do seu arquivo de entrada
+arquivo_entrada = r"C:\Users\agroc\Documents\ALAYNE\PORTO_ITAQUI\UCS_XCO2\planilhas_xco2\SOJA\dados_finais_corrigidos_soja.xlsx"
+nome_planilha = "DadosCorrigidos"
+
+# Nomes das colunas que vamos usar na análise
+coluna_data = "date"
+coluna_alvo = "valor_corrigido_r"
+
+print("Iniciando a análise de Hot e Cold Moments...")
+
+# --- ETAPA 2: CARREGAMENTO E PREPARAÇÃO INICIAL ---
+try:
+    df = pd.read_excel(arquivo_entrada, sheet_name=nome_planilha)
+    print(f"Arquivo '{arquivo_entrada}' carregado com sucesso ({len(df)} linhas).")
+except Exception as e:
+    print(f"ERRO CRÍTICO ao ler o arquivo: {e}")
+    exit()
+
+df[coluna_data] = pd.to_datetime(df[coluna_data])
+
+# Converte valores infinitos para NaN para garantir a compatibilidade futura
+df.replace([np.inf, -np.inf], np.nan, inplace=True)
+
+df = df.sort_values(by=coluna_data).reset_index(drop=True)
+
+
+# --- ETAPA 3: REGULARIZAÇÃO DA SÉRIE TEMPORAL ---
+print("\nIniciando a regularização da série temporal...")
+
+# 3.1: Lidar com datas duplicadas, calculando a média diária
+print(f"Número de linhas antes de tratar duplicatas: {len(df)}")
+df = df.groupby(coluna_data)[coluna_alvo].mean().reset_index()
+print(f"Número de linhas após tratar duplicatas (dias únicos): {len(df)}")
+
+# 3.2: Definir a data como índice para criar a série regular
+df = df.set_index(coluna_data)
+
+# 3.3: Criar um calendário diário completo ('D') do início ao fim
+df_regular = df.asfreq('D')
+print(f"A série agora tem {len(df_regular)} dias contínuos (com possíveis falhas preenchidas).")
+
+# 3.4: Preencher os valores ausentes (NaN) usando interpolação linear
+df_regular[coluna_alvo] = df_regular[coluna_alvo].interpolate(method='time')
+print("Falhas na série foram preenchidas usando interpolação.")
+
+
+# --- ETAPA 4: DECOMPOSIÇÃO DA SÉRIE (AGORA SOBRE DADOS REGULARES) ---
+print("\nIniciando a decomposição da série temporal...")
+
+try:
+    # A decomposição agora será feita no DataFrame regular e completo
+    decomposition = seasonal_decompose(df_regular[coluna_alvo], model='additive', period=365)
+    df_regular['residual'] = decomposition.resid # A coluna de resíduos é criada aqui
+    print("Série temporal decomposta com sucesso.")
+except Exception as e:
+    print(f"Mesmo após a regularização, a decomposição falhou. Erro: {e}")
+    exit()
+
+
+# --- ETAPA 5: ANÁLISE DE HOT/COLD MOMENTS ---
+print("\nIdentificando Hot e Cold Moments...")
+
+residuals_validos = df_regular['residual'].dropna()
+residual_mean = residuals_validos.mean()
+residual_std = residuals_validos.std()
+
+hot_threshold = residual_mean + (2 * residual_std)
+cold_threshold = residual_mean - (2 * residual_std)
+
+df_regular['hot_moment'] = df_regular['residual'] > hot_threshold
+df_regular['cold_moment'] = df_regular['residual'] < cold_threshold
+
+hot_days = df_regular[df_regular['hot_moment']]
+cold_days = df_regular[df_regular['cold_moment']]
+
+print(f"Total de 'Hot Moments' encontrados: {len(hot_days)}")
+print(f"Total de 'Cold Moments' encontrados: {len(cold_days)}")
+
+
+# --- ETAPA 6: VISUALIZAÇÃO ---
+print("\nGerando gráfico...")
+plt.figure(figsize=(20, 8))
+
+sns.lineplot(data=df_regular, x=df_regular.index, y=coluna_alvo, color='gray', alpha=0.8, label='XCO₂ Corrigido (Regularizado)')
+
+if not hot_days.empty:
+    sns.scatterplot(data=hot_days, x=hot_days.index, y=coluna_alvo, color='red', s=100, label=f'Hot Moments (> 2σ)', edgecolor='black', zorder=5)
+if not cold_days.empty:
+    sns.scatterplot(data=cold_days, x=cold_days.index, y=coluna_alvo, color='blue', s=100, label=f'Cold Moments (< 2σ)', edgecolor='black', zorder=5)
+
+#plt.title('Análise de Hot e Cold Moments na Série Temporal de XCO₂', fontsize=18)
+plt.xlabel('Data', fontsize=14)
+plt.ylabel('XCO₂ (ppm)', fontsize=14)
+plt.legend()
+plt.grid(True, linestyle='--', alpha=0.5)
+plt.tight_layout()
+
+# --- ADICIONADO: Salva o gráfico em um arquivo de imagem ---
+# O arquivo será salvo na mesma pasta onde o script está sendo executado.
+plt.savefig('grafico_hot_cold_moments.png', dpi=300, bbox_inches='tight')
+print("\nGráfico salvo como 'grafico_hot_cold_moments.png'")
+
+plt.show()
+
+print("\nAnálise concluída.")
